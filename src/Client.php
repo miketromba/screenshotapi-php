@@ -17,7 +17,8 @@ use ScreenshotAPI\Exceptions\ScreenshotFailedException;
 class Client
 {
     private const DEFAULT_BASE_URL = 'https://screenshotapi.to';
-    private const DEFAULT_TIMEOUT = 60;
+    /** A picture can take us 90 seconds, so by now the answer is there, whatever it is. */
+    private const DEFAULT_TIMEOUT = 120;
 
     private ClientInterface $httpClient;
     private string $apiKey;
@@ -37,6 +38,9 @@ class Client
         $this->baseUrl = rtrim($baseUrl, '/');
         $this->httpClient = $httpClient ?? new HttpClient([
             'timeout' => $timeout,
+            // One call is one request, as each request that reaches us is a picture taken and counted.
+            // curl sends a request again when a reused connection breaks under it, so it reuses none.
+            'curl' => \extension_loaded('curl') ? [\CURLOPT_FORBID_REUSE => true] : [],
         ]);
     }
 
@@ -99,7 +103,6 @@ class Client
     {
         $result = $this->screenshot($options);
         $bytesWritten = @file_put_contents($path, $result->image);
-
         if ($bytesWritten === false) {
             throw new \RuntimeException("Failed to write screenshot to {$path}");
         }
@@ -120,13 +123,22 @@ class Client
 
         $message = $data['error'] ?? $data['message'] ?? 'Unknown error';
         $statusCode = $response->getStatusCode();
+        $details = [
+            'apiCode' => is_string($data['code'] ?? null) ? $data['code'] : null,
+            'fix' => is_string($data['fix'] ?? null) ? $data['fix'] : null,
+            'retryable' => is_bool($data['retryable'] ?? null) ? $data['retryable'] : null,
+        ];
 
         match ($statusCode) {
-            401 => throw new AuthenticationException($message),
-            402 => throw new InsufficientCreditsException($message, (int) ($data['creditBalance'] ?? $data['balance'] ?? 0)),
-            403 => throw new InvalidAPIKeyException($message),
-            500 => throw new ScreenshotFailedException($data['message'] ?? $message),
-            default => throw new APIException($message, $statusCode, 'unknown_error'),
+            401 => throw new AuthenticationException($message, ...$details),
+            402 => throw new InsufficientCreditsException(
+                $message,
+                (int) ($data['creditBalance'] ?? $data['balance'] ?? 0),
+                ...$details,
+            ),
+            403 => throw new InvalidAPIKeyException($message, ...$details),
+            500 => throw new ScreenshotFailedException($data['message'] ?? $message, ...$details),
+            default => throw new APIException($message, $statusCode, 'unknown_error', ...$details),
         };
     }
 }

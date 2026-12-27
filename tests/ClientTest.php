@@ -333,6 +333,119 @@ final class ClientTest extends TestCase
         }
     }
 
+    /**
+     * @dataProvider answersAndWhatTheySay
+     * @param array<string, mixed> $body
+     * @param class-string<APIException> $class
+     * @param array{?string, ?string, ?bool} $said
+     */
+    public function testErrorsCarryWhatTheAnswerSays(
+        int $statusCode,
+        array $body,
+        string $class,
+        string $errorCode,
+        string $message,
+        array $said,
+    ): void {
+        $exception = $this->exceptionFrom($this->jsonErrorResponse($statusCode, $body));
+
+        self::assertSame($class, $exception::class);
+        self::assertSame([$statusCode, $errorCode, $message], [
+            $exception->statusCode,
+            $exception->errorCode,
+            $exception->getMessage(),
+        ]);
+        self::assertSame($said, [$exception->apiCode, $exception->fix, $exception->retryable]);
+    }
+
+    /** @return array<string, array{int, array<string, mixed>, class-string, string, string, array{?string, ?string, ?bool}}> */
+    public static function answersAndWhatTheySay(): array
+    {
+        return [
+            'a page that could not be taken' => [
+                500,
+                [
+                    'error' => 'Screenshot failed',
+                    'code' => 'SCREENSHOT_FAILED',
+                    'reason' => 'words_missing',
+                    'message' => 'The page never showed "In stock".',
+                    'fix' => 'Check that the address is right.',
+                    'retryable' => false,
+                ],
+                ScreenshotFailedException::class,
+                'screenshot_failed',
+                'The page never showed "In stock".',
+                ['SCREENSHOT_FAILED', 'Check that the address is right.', false],
+            ],
+            'too many at once' => [
+                429,
+                [
+                    'error' => 'Too many at once',
+                    'code' => 'TOO_MANY_AT_ONCE',
+                    'message' => 'This account already has 20 screenshots being taken.',
+                    'fix' => 'Wait for some of them to finish.',
+                    'retryable' => true,
+                    'retryAfterSeconds' => 5,
+                ],
+                APIException::class,
+                'unknown_error',
+                'Too many at once',
+                ['TOO_MANY_AT_ONCE', 'Wait for some of them to finish.', true],
+            ],
+            'no screenshots left, which has no code' => [
+                402,
+                ['error' => 'Insufficient quota', 'message' => 'None left.', 'creditBalance' => 0],
+                InsufficientCreditsException::class,
+                'insufficient_credits',
+                'Insufficient quota',
+                [null, null, null],
+            ],
+            'no key, which has no code' => [
+                401,
+                ['error' => 'API key required'],
+                AuthenticationException::class,
+                'authentication_error',
+                'API key required',
+                [null, null, null],
+            ],
+            'fields of another kind than we send' => [
+                403,
+                ['error' => 'No', 'code' => 7, 'fix' => null, 'retryable' => 'yes'],
+                InvalidAPIKeyException::class,
+                'invalid_api_key',
+                'No',
+                [null, null, null],
+            ],
+        ];
+    }
+
+    public function testAnswersThatAreNoJsonObjectSayNothingMore(): void
+    {
+        foreach (['Bad Gateway', '', 'null', '[]'] as $body) {
+            $exception = $this->exceptionFrom(new Response(502, [], $body));
+
+            self::assertSame([502, 'unknown_error', 'Unknown error'], [
+                $exception->statusCode,
+                $exception->errorCode,
+                $exception->getMessage(),
+            ]);
+            self::assertSame([null, null, null], [$exception->apiCode, $exception->fix, $exception->retryable]);
+        }
+    }
+
+    public function testItsOwnHttpClientWaits120SecondsAndReusesNoConnection(): void
+    {
+        foreach ([[[], 120.0], [['timeout' => 5.0], 5.0]] as [$options, $seconds]) {
+            $client = new Client(...['apiKey' => self::TEST_KEY] + $options);
+            $config = (new \ReflectionProperty(HttpClient::class, 'config'))->getValue(
+                (new \ReflectionProperty(Client::class, 'httpClient'))->getValue($client)
+            );
+
+            self::assertSame($seconds, $config['timeout']);
+            self::assertSame([\CURLOPT_FORBID_REUSE => true], $config['curl']);
+        }
+    }
+
     public function testWrapsNetworkErrors(): void
     {
         $history = [];
@@ -348,6 +461,20 @@ final class ClientTest extends TestCase
             self::assertSame('request_failed', $exception->errorCode);
             self::assertStringContainsString('Request failed: Connection refused', $exception->getMessage());
         }
+    }
+
+    private function exceptionFrom(Response $response): APIException
+    {
+        $history = [];
+
+        try {
+            $this->clientWithResponses([$response], $history)
+                ->screenshot(new ScreenshotOptions(url: 'https://example.com'));
+        } catch (APIException $exception) {
+            return $exception;
+        }
+
+        self::fail('Expected APIException.');
     }
 
     /**

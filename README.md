@@ -62,7 +62,6 @@ $result = $client->screenshot(new ScreenshotOptions(
     type: 'webp',
     quality: 85,
     colorScheme: 'dark',
-    waitUntil: 'networkidle0',
     waitForSelector: '#main',
     delay: 500,
     blockAds: true,
@@ -87,6 +86,8 @@ echo "Screenshot ID: {$result->metadata->screenshotId}\n";
 echo "Duration: {$result->metadata->durationMs}ms\n";
 ```
 
+Left alone, we judge for ourselves when a page has settled. If a page needs more, name an element to wait for with `waitForSelector`, or add a `delay` in milliseconds.
+
 Pass `html` to render HTML directly. The SDK automatically switches to `POST /api/v1/screenshot`.
 
 ```php
@@ -106,10 +107,14 @@ use ScreenshotAPI\Client;
 $client = new Client(
     apiKey: getenv('SCREENSHOTAPI_KEY'),
     baseUrl: 'https://screenshotapi.to',
-    timeout: 30.0,
-    httpClient: new HttpClient(['timeout' => 30.0]),
+    httpClient: new HttpClient([
+        'timeout' => 120.0,
+        'curl' => [CURLOPT_FORBID_REUSE => true],
+    ]),
 );
 ```
+
+A Guzzle client of your own keeps its own settings, and `timeout` doesn't change them. The two above are what ours has: it waits long enough for a slow page, and curl doesn't send a request again when a reused connection breaks.
 
 ## Error Handling
 
@@ -133,12 +138,21 @@ try {
     echo "No credits remaining. Balance: {$e->balance}\n";
 } catch (ScreenshotFailedException $e) {
     echo "Screenshot failed: {$e->getMessage()}\n";
+    echo "{$e->fix}\n";
 } catch (APIException $e) {
     echo "ScreenshotAPI request failed ({$e->statusCode}): {$e->getMessage()}\n";
 }
 ```
 
 Network-level failures are wrapped in `APIException` with `errorCode` set to `request_failed`.
+
+Beside what they always had, the errors carry what the API's answer says: `apiCode` is its own code, `fix` says what to do about it, and `retryable` whether the same call may work later without a change. Each is `null` when the answer doesn't say it.
+
+There are two codes: `errorCode` is the package's own word for the kind of error, such as `screenshot_failed`, and `apiCode` is the API's, such as `SCREENSHOT_FAILED`.
+
+A screenshot can take us up to 90 seconds, so the client waits 120 unless you set `timeout`. If your platform stops your code sooner, set `timeout` below its limit, so that you still get the error.
+
+Each call sends one request and is never repeated by itself. If a call runs out of time or its connection breaks, the screenshot may still have been taken and counted.
 
 ## Framework Examples
 
@@ -156,7 +170,7 @@ Example integrations are included in [`examples/`](examples/):
 | --- | --- | --- | --- | --- |
 | `apiKey` | `string` | Yes | - | Your ScreenshotAPI key |
 | `baseUrl` | `string` | No | `https://screenshotapi.to` | API base URL |
-| `timeout` | `float` | No | `60` | Request timeout in seconds |
+| `timeout` | `float` | No | `120` | Request timeout in seconds |
 | `httpClient` | `GuzzleHttp\ClientInterface` | No | internal Guzzle client | Custom Guzzle-compatible client |
 
 ### `$client->screenshot(ScreenshotOptions $options): Result`
@@ -171,14 +185,14 @@ Example integrations are included in [`examples/`](examples/):
 | `type` | `string` | No | `png` | `png`, `jpeg`, `webp`, or `pdf` |
 | `quality` | `int` | No | `100` | Image quality from 1 to 100 |
 | `colorScheme` | `string` | No | browser default | `light` or `dark` |
-| `waitUntil` | `string` | No | `networkidle2` | Page load event to wait for |
+| `waitUntil` | `string` | No | we judge for ourselves | What to wait for instead of our own judgment: `load`, `domcontentloaded`, `networkidle0`, or `networkidle2`. For older calls |
 | `waitForSelector` | `string` | No | none | CSS selector to wait for before capture |
 | `delay` | `int` | No | none | Extra delay after load, in milliseconds |
 | `blockAds` | `bool` | No | `false` | Block common ad network requests |
 | `removeCookieBanners` | `bool` | No | `false` | Attempt to remove cookie banners |
 | `cssInject` | `string` | No | none | CSS injected before capture |
 | `jsInject` | `string` | No | none | JavaScript evaluated before capture |
-| `stealthMode` | `bool` | No | `false` | Enable bot-evasion browser settings |
+| `stealthMode` | `bool` | No | `false` | Still accepted for older calls, but does nothing |
 | `devicePixelRatio` | `int` | No | `1` | Device pixel ratio, 1-3 |
 | `timezone` | `string` | No | server default | IANA timezone |
 | `locale` | `string` | No | server default | BCP 47 locale |

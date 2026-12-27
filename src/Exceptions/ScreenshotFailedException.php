@@ -6,8 +6,12 @@ namespace ScreenshotAPI\Exceptions;
 
 class ScreenshotFailedException extends APIException
 {
-    public function __construct(string $message)
-    {
-        parent::__construct($message, 500, 'screenshot_failed');
+    public function __construct(
+        string $message,
+        ?string $apiCode = null,
+        ?string $fix = null,
+        ?bool $retryable = null,
+    ) {
+        parent::__construct($message, 500, 'screenshot_failed', $apiCode, $fix, $retryable);
     }
 }
